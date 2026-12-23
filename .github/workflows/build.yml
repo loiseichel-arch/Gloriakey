@@ -1,0 +1,44 @@
+# Builds the Mac installer (VST3, universal, macOS 11+) at every push.
+# One Mac only: Mac minutes are counted on a private repository.
+name: Build
+on:
+  push:
+  workflow_dispatch:
+env:
+  NAME: GloriaKey
+  OLD_NAME: ""
+jobs:
+  build-mac:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        run: echo "VERSION=$(sed -n 's/^project ([A-Za-z]* VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)" >> "$GITHUB_ENV"
+      - name: Configure
+        run: cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DGLORIAKEY_TESTS=ON
+      - name: Build (Release, universal)
+        run: cmake --build build --config Release --parallel -- -quiet
+      - name: Check it is universal and runs on macOS 11+
+        run: |
+          set -e
+          b="build/${NAME}_artefacts/Release/VST3/$NAME.vst3"
+          archs=$(lipo -archs "$b/Contents/MacOS/$NAME")
+          minos=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$b/Contents/Info.plist")
+          echo "archs=[$archs] minimum macOS=$minos"
+          case "$archs" in *arm64*) ;; *) echo "::error::no arm64"; exit 1;; esac
+          case "$archs" in *x86_64*) ;; *) echo "::error::no x86_64"; exit 1;; esac
+          [ "$minos" = "11.0" ] || { echo "::error::needs macOS $minos"; exit 1; }
+      - name: Sign ad hoc
+        run: codesign --force --deep --sign - "build/${NAME}_artefacts/Release/VST3/$NAME.vst3"
+      - name: Tests (music, MIDI engine, presets, random clicks)
+        run: build/tests_artefacts/Release/tests
+      - name: Load it in a test host and play notes
+        run: build/host_test_artefacts/Release/host_test "$PWD/build/${NAME}_artefacts/Release/VST3/$NAME.vst3"
+      - name: Make the installer (.dmg)
+        run: installer/mac/make_dmg.sh "$NAME" "$VERSION" "build/${NAME}_artefacts/Release" out "$OLD_NAME"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}-mac
+          path: out/*.dmg
+          retention-days: 30
